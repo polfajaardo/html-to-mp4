@@ -23,7 +23,7 @@ animation.html ──► local HTTP server ──► headless Chrome (Puppeteer)
 1. **Local server.** The HTML's folder is served on `127.0.0.1`, so pages that load `.jsx`, fonts or images don't break the way they do over `file://`.
 2. **Puppeteer** opens the page, waits for the network to go idle and then **5 more seconds** so React has time to mount.
 3. **CDP screencast.** Chrome pushes every frame it paints through the DevTools Protocol (`Page.startScreencast`), in real time, for `--duration` seconds.
-4. **FFmpeg** stitches the PNGs into an H.264 MP4 (`yuv420p`, `+faststart`) and the temporary frames are deleted.
+4. **FFmpeg** places each PNG at the moment Chrome painted it, resamples to a constant `--fps` and encodes an H.264 MP4 (`yuv420p`, `+faststart`). The temporary frames are then deleted.
 
 ## Requirements
 
@@ -57,6 +57,7 @@ node html_to_mp4.js --input <file.html> [options]
 | `--input` | HTML file to record **(required)** | — |
 | `--output` | Where to save the MP4 | `<input name>.mp4` in the current folder |
 | `--duration` | Seconds to record | `10` |
+| `--fps` | Frame rate of the output video | `30` |
 | `--width` | Viewport width (px) | `1080` |
 | `--height` | Viewport height (px) | `1920` |
 | `--crf` | Quality: lower is better, 0–51 | `16` |
@@ -83,9 +84,9 @@ Get-ChildItem .\videos\*.html | ForEach-Object {
 
 ## Things to know
 
-- **Frame rate is measured, not fixed.** Chrome only sends a frame when the page repaints, so the script counts what it received and uses that as the video's FPS. Smooth, constantly moving animations give the best result; long still moments can make timing drift slightly. (`--fps` is accepted but not used yet.)
+- **Timing follows the page, not the frame count.** Chrome only sends a frame when the page repaints, so each frame is kept on screen until the next one was painted (using Chrome's own timestamps), and FFmpeg then resamples to `--fps`. Pauses and still moments in the animation last exactly as long in the video.
 - **Recording is real time.** A 30-second animation takes about 30 seconds to capture, plus encoding.
-- **Keep everything in one folder.** Only the HTML's folder is served, so images, fonts and `.jsx` files need to live next to it.
+- **Keep everything in one folder.** Only the HTML's folder (and its subfolders) is served, so images, fonts and `.jsx` files need to live there. Requests that try to escape it with `../` get a `403`.
 - **Only record pages you trust.** Chrome is launched with `--no-sandbox` and `--disable-web-security` so local React setups load without fuss. That's fine for your own animations, but don't point it at random HTML from the internet.
 
 ## Troubleshooting

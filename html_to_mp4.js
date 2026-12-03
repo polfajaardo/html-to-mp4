@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * html-to-mp4.js v5
+ * html-to-mp4.js v6
  * Usa CDP Page.screencast — captura nativa de Chrome en tiempo real.
  * Sin aceleración, sin frames perdidos.
  *
@@ -63,7 +63,18 @@ function startServer(rootDir) {
     ".mp4":"video/mp4", ".webm":"video/webm",
   };
   const server = http.createServer((req, res) => {
-    const filePath = path.join(rootDir, decodeURIComponent(req.url.split("?")[0]));
+    let urlPath;
+    try {
+      urlPath = decodeURIComponent(req.url.split("?")[0]);
+    } catch {
+      res.writeHead(400); res.end("Bad request"); return;
+    }
+    // Solo se sirven archivos dentro de la carpeta del HTML (evita ../ y rutas absolutas)
+    const filePath = path.resolve(rootDir, "." + path.sep + urlPath);
+    const rel = path.relative(rootDir, filePath);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      res.writeHead(403); res.end("Forbidden"); return;
+    }
     if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       res.writeHead(404); res.end("Not found"); return;
     }
@@ -101,6 +112,7 @@ async function captureFrames(url, framesDir) {
   console.log(`⏺  Grabando ${CONFIG.duration}s con CDP Screencast a ${CONFIG.fps}fps...\n`);
 
   let frameCount = 0;
+  const timestamps = []; // instante (s) en que Chrome pintó cada frame
   const startTime = Date.now();
 
   // CDP Screencast: captura nativa de Chrome en tiempo real
@@ -125,6 +137,7 @@ async function captureFrames(url, framesDir) {
         resolve();
         return;
       }
+      timestamps.push(metadata && metadata.timestamp ? metadata.timestamp : Date.now() / 1000);
 
       // Guardar frame
       const framePath = path.join(framesDir, `frame_${String(frameCount).padStart(6, "0")}.png`);
@@ -145,23 +158,35 @@ async function captureFrames(url, framesDir) {
 
   console.log(`\n  ✅ ${frameCount} frames capturados`);
   await browser.close().catch(() => {});
-  return frameCount;
+  const endTs = timestamps.length
+    ? Math.max(timestamps[0] + CONFIG.duration, timestamps[timestamps.length - 1] + 1 / CONFIG.fps)
+    : 0;
+  return { frameCount, timestamps, endTs };
 }
 
 // ─── Ensamblar MP4 ─────────────────────────────────────────────────────────────
-function assembleMp4(framesDir, frameCount) {
+function assembleMp4(framesDir, { frameCount, timestamps, endTs }) {
   return new Promise((resolve, reject) => {
-    console.log("\n🎥 Ensamblando MP4...");
+    if (frameCount === 0) return reject(new Error("Chrome no envió ningún frame"));
+    console.log(`\n🎥 Ensamblando MP4 a ${CONFIG.fps} fps...`);
 
-    // Calcular fps real basado en frames capturados y duración
-    const realFps = Math.round(frameCount / CONFIG.duration);
-    console.log(`   FPS real capturado: ${realFps}`);
+    // Cada frame dura hasta que Chrome pintó el siguiente: así se respeta el
+    // timing real aunque la página no repinte a ritmo constante.
+    const name = i => `frame_${String(i).padStart(6, "0")}.png`;
+    const lines = ["ffconcat version 1.0"];
+    for (let i = 0; i < frameCount; i++) {
+      const next = i + 1 < frameCount ? timestamps[i + 1] : endTs;
+      lines.push(`file '${name(i)}'`, `duration ${Math.max(next - timestamps[i], 0.001).toFixed(6)}`);
+    }
+    lines.push(`file '${name(frameCount - 1)}'`); // el demuxer concat ignora la duración del último
+    const listPath = path.join(framesDir, "frames.txt");
+    fs.writeFileSync(listPath, lines.join("\n") + "\n");
 
-    const pattern = path.join(framesDir, "frame_%06d.png");
     const ff = spawn("ffmpeg", [
       "-y",
-      "-framerate", String(realFps),
-      "-i", pattern,
+      "-f", "concat",
+      "-i", listPath,
+      "-vf", `fps=${CONFIG.fps}`,
       "-c:v", "libx264",
       "-crf", String(CONFIG.crf),
       "-preset", CONFIG.preset,
@@ -197,19 +222,19 @@ function assembleMp4(framesDir, frameCount) {
   const framesDir = path.join(process.cwd(), `_frames_${Date.now()}`);
 
   console.log("\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
-  console.log("  🎬 html-to-mp4 v5");
+  console.log("  🎬 html-to-mp4 v6");
   console.log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━");
   console.log(`  Input  : ${CONFIG.input}`);
   console.log(`  Output : ${CONFIG.output}`);
-  console.log(`  Dur.   : ${CONFIG.duration}s @ ${CONFIG.width}×${CONFIG.height}\n`);
+  console.log(`  Dur.   : ${CONFIG.duration}s @ ${CONFIG.width}×${CONFIG.height}, ${CONFIG.fps} fps\n`);
 
   const server = await startServer(rootDir);
   const url = `http://127.0.0.1:${CONFIG.port}/${encodeURIComponent(fileName)}`;
   console.log(`🌐 Servidor: ${url}\n`);
 
   try {
-    const frameCount = await captureFrames(url, framesDir);
-    await assembleMp4(framesDir, frameCount);
+    const capture = await captureFrames(url, framesDir);
+    await assembleMp4(framesDir, capture);
     console.log("\n✨ ¡Listo!\n");
   } catch (err) {
     console.error("\n❌ Error:", err.message);
