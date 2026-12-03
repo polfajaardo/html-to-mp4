@@ -1,133 +1,101 @@
-# 🎬 html-to-mp4
+# html-to-mp4
 
-Convert HTML animations (including React) to MP4 video using Puppeteer + FFmpeg.
+Record an HTML animation (plain HTML, CSS, or React/JSX loaded in the page) and get an MP4 out of it.
 
-Built to solve a real problem: Claude and other AI tools generate animated HTML files that are impossible to export as video natively. This tool does it automatically.
-
----
-
-## ✨ Features
-
-- ✅ Works with React/JSX animations
-- ✅ Serves files via local HTTP server (solves CORS errors from `file://`)
-- ✅ Uses **CDP Screencast** — Chrome's native frame capture protocol
-- ✅ Real-time recording (no fast-forward, no skipped frames)
-- ✅ High quality H.264 output via FFmpeg
-- ✅ Batch convert multiple files
-
----
-
-## 📋 Requirements
-
-- [Node.js](https://nodejs.org) v18+
-- [FFmpeg](https://www.gyan.dev/ffmpeg/builds/) (must be in PATH)
-- npm
-
----
-
-## 🚀 Installation
+I built this because AI tools like Claude are great at generating animated HTML, but there's no clean way to export that as a video for social media. Screen-recording by hand was slow and inconsistent, so I automated it: open the page in headless Chrome, capture what it paints, and hand the frames to FFmpeg.
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/html-to-mp4.git
+node html_to_mp4.js --input animation.html --duration 15
+```
+
+Default output is a vertical **1080×1920** H.264 MP4, ready for Reels, Shorts or TikTok.
+
+## How it works
+
+```
+animation.html ──► local HTTP server ──► headless Chrome (Puppeteer)
+                    (127.0.0.1:8765)            │
+                                                │  CDP Page.startScreencast
+                                                ▼
+                                       PNG frames on disk ──► FFmpeg ──► animation.mp4
+```
+
+1. **Local server.** The HTML's folder is served on `127.0.0.1`, so pages that load `.jsx`, fonts or images don't break the way they do over `file://`.
+2. **Puppeteer** opens the page, waits for the network to go idle and then **5 more seconds** so React has time to mount.
+3. **CDP screencast.** Chrome pushes every frame it paints through the DevTools Protocol (`Page.startScreencast`), in real time, for `--duration` seconds.
+4. **FFmpeg** stitches the PNGs into an H.264 MP4 (`yuv420p`, `+faststart`) and the temporary frames are deleted.
+
+## Requirements
+
+- [Node.js](https://nodejs.org) 18 or newer
+- [FFmpeg](https://ffmpeg.org/download.html) available in your `PATH`
+
+| OS | Install FFmpeg |
+|---|---|
+| Windows | `winget install ffmpeg` |
+| macOS | `brew install ffmpeg` |
+| Debian / Ubuntu | `sudo apt install ffmpeg` |
+
+## Install
+
+```bash
+git clone https://github.com/polfajaardo/html-to-mp4.git
 cd html-to-mp4
 npm install puppeteer
 ```
 
-### Install FFmpeg
+Puppeteer downloads its own Chrome the first time (around 150 MB).
 
-**Windows:**
-```powershell
-winget install ffmpeg
-# or download manually from https://www.gyan.dev/ffmpeg/builds/
-```
-
-**macOS:**
-```bash
-brew install ffmpeg
-```
-
-**Linux:**
-```bash
-sudo apt install ffmpeg
-```
-
----
-
-## 📖 Usage
+## Usage
 
 ```bash
-node html_to_mp4.js --input animation.html --duration 35
+node html_to_mp4.js --input <file.html> [options]
 ```
 
-### Options
+| Option | What it does | Default |
+|---|---|---|
+| `--input` | HTML file to record **(required)** | — |
+| `--output` | Where to save the MP4 | `<input name>.mp4` in the current folder |
+| `--duration` | Seconds to record | `10` |
+| `--width` | Viewport width (px) | `1080` |
+| `--height` | Viewport height (px) | `1920` |
+| `--crf` | Quality: lower is better, 0–51 | `16` |
+| `--preset` | FFmpeg speed/size trade-off (`veryslow` … `ultrafast`) | `slow` |
+| `--port` | Port for the local server | `8765` |
 
-| Option | Description | Default |
-|--------|-------------|---------|
-| `--input` | Path to HTML file **(required)** | — |
-| `--output` | Output MP4 path | same folder as input |
-| `--duration` | Recording duration in seconds | `10` |
-| `--fps` | Frames per second | `30` |
-| `--width` | Viewport width in px | `1080` |
-| `--height` | Viewport height in px | `1920` |
-| `--crf` | Video quality (0=best, 51=worst) | `16` |
-| `--preset` | FFmpeg preset (`slow`, `fast`, `medium`) | `slow` |
-| `--port` | Local server port | `8765` |
-
----
-
-## 💡 Examples
+### Examples
 
 ```bash
-# Basic usage
-node html_to_mp4.js --input animation.html --duration 35
+# Landscape 1080p
+node html_to_mp4.js --input intro.html --width 1920 --height 1080 --duration 10
 
-# Custom resolution (landscape)
-node html_to_mp4.js --input animation.html --width 1920 --height 1080 --duration 10
-
-# Maximum quality
-node html_to_mp4.js --input animation.html --crf 12 --preset veryslow --duration 35
+# Squeeze out more quality (bigger file, slower)
+node html_to_mp4.js --input intro.html --crf 12 --preset veryslow --duration 20
 ```
 
-### Batch convert (PowerShell)
+Several files at once in PowerShell:
 
 ```powershell
-$folder = "C:\path\to\your\files"
-
-@("video1", "video2", "video3") | ForEach-Object {
-    Write-Host "Converting: $_"
-    node html_to_mp4.js --input "$folder\$_.html" --output "$folder\$_.mp4" --duration 35
+Get-ChildItem .\videos\*.html | ForEach-Object {
+    node html_to_mp4.js --input $_.FullName --output ($_.FullName -replace '\.html$', '.mp4') --duration 30
 }
 ```
 
----
+## Things to know
 
-## 🔧 How it works
+- **Frame rate is measured, not fixed.** Chrome only sends a frame when the page repaints, so the script counts what it received and uses that as the video's FPS. Smooth, constantly moving animations give the best result; long still moments can make timing drift slightly. (`--fps` is accepted but not used yet.)
+- **Recording is real time.** A 30-second animation takes about 30 seconds to capture, plus encoding.
+- **Keep everything in one folder.** Only the HTML's folder is served, so images, fonts and `.jsx` files need to live next to it.
+- **Only record pages you trust.** Chrome is launched with `--no-sandbox` and `--disable-web-security` so local React setups load without fuss. That's fine for your own animations, but don't point it at random HTML from the internet.
 
-1. **Local HTTP server** — Spins up a Node.js HTTP server so React/JSX files load without CORS errors
-2. **Puppeteer** — Opens the HTML in a headless Chrome instance via the local server
-3. **CDP Screencast** — Uses Chrome DevTools Protocol's `Page.startScreencast` to capture frames natively in real time
-4. **FFmpeg** — Assembles the captured PNG frames into a high-quality H.264 MP4
+## Troubleshooting
 
-> This approach guarantees real-time recording — no fast-forward, no dropped frames, even with complex React animations.
+**The video is black or the animation doesn't start.** Check the browser console for missing files, and make sure every asset is in the same folder as the HTML. If your app takes longer than 5 seconds to mount, increase the wait in `captureFrames()`.
 
----
+**`FFmpeg código 1` / `ffmpeg` not found.** FFmpeg isn't in your `PATH`. Install it and open a new terminal.
 
-## 🐛 Troubleshooting
+**`EADDRINUSE`.** Something else is using port 8765. Run with `--port 8790` (or any free port).
 
-**Black video / animation not playing**
-- Make sure all assets (images, fonts, JSX files) are in the same folder as the HTML
-- Try increasing the wait time by opening an issue
+## License
 
-**CORS errors in console**
-- The script handles this automatically via the local HTTP server
-- If you still see errors, check that all referenced files exist in the same folder
-
-**FFmpeg not found**
-- Make sure FFmpeg is installed and added to your system PATH
-- Restart your terminal after installing FFmpeg
-
----
-
-## 📄 License
-
-MIT
+[MIT](LICENSE)
